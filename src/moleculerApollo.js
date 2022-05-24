@@ -3,11 +3,6 @@
 const { runHttpQuery, convertNodeHttpToRequest } = require("apollo-server-core");
 const url = require("url");
 
-// Utility function used to set multiple headers on a response object.
-function setHeaders(res, headers) {
-	Object.keys(headers).forEach(header => res.setHeader(header, headers[header]));
-}
-
 module.exports = function graphqlMoleculer(options) {
 	if (!options) {
 		throw new Error("Apollo Server requires options.");
@@ -37,22 +32,16 @@ module.exports = function graphqlMoleculer(options) {
 				request: convertNodeHttpToRequest(req),
 			});
 
-			setHeaders(res, responseInit.headers);
-
-			return graphqlResponse;
+			return { statusCode: 200, response: graphqlResponse, headers: responseInit.headers };
 		} catch (error) {
+			let headers;
 			if ("HttpQueryError" === error.name && error.headers) {
-				setHeaders(res, error.headers);
+				headers = error.headers;
 			}
 
-			if (!error.statusCode) {
-				error.statusCode = 500;
-			}
-
-			res.statusCode = error.statusCode || error.code || 500;
-			res.end(error.message);
-
-			return undefined;
+			res.$ctx.logger.error(error.message);
+			const statusCode = error.statusCode || error.code || 500;
+			return { statusCode, headers, response: error.message };
 		}
 	};
 };

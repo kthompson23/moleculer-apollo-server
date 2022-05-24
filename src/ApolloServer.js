@@ -6,6 +6,11 @@ const { renderPlaygroundPage } = require("@apollographql/graphql-playground-html
 const accept = require("@hapi/accept");
 const moleculerApollo = require("./moleculerApollo");
 
+// Utility function used to set multiple headers on a response object.
+function setHeaders(res, headers) {
+	Object.keys(headers).forEach(header => res.setHeader(header, headers[header]));
+}
+
 async function send(req, res, statusCode, data, responseType = "application/json") {
 	res.statusCode = statusCode;
 
@@ -82,8 +87,11 @@ class ApolloServer extends ApolloServerBase {
 
 			// Handle incoming GraphQL requests using Apollo Server.
 			const graphqlHandler = moleculerApollo(() => this.createGraphQLServerOptions(req, res));
-			const responseData = await graphqlHandler(req, res);
-			return send(req, res, 200, responseData);
+			const { statusCode, headers, response } = await graphqlHandler(req, res);
+			if (headers != null) {
+				setHeaders(res, headers);
+			}
+			return send(req, res, statusCode, response);
 		};
 	}
 
