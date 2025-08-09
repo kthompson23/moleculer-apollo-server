@@ -14,6 +14,7 @@ const { makeExecutableSchema } = require("graphql-tools");
 const GraphQL = require("graphql");
 const { PubSub, withFilter } = require("graphql-subscriptions");
 const hash = require("object-hash");
+const Mutex = require("async-mutex").Mutex;
 
 module.exports = function (mixinOptions) {
 	mixinOptions = _.defaultsDeep(mixinOptions, {
@@ -637,70 +638,75 @@ module.exports = function (mixinOptions) {
 					return;
 				}
 
-				if (this.apolloServer) {
-					await this.apolloServer.stop();
-				}
-
-				// Create new server & regenerate GraphQL schema
-				this.logger.info(
-					"♻ Recreate Apollo GraphQL server and regenerate GraphQL schema..."
-				);
-
-				try {
-					this.pubsub = this.createPubSub();
-					const services = this.broker.registry.getServiceList({ withActions: true });
-					const schema = this.generateGraphQLSchema(services);
-
-					this.logger.debug(
-						"Generated GraphQL schema:\n\n" + GraphQL.printSchema(schema)
-					);
-
-					this.apolloServer = new ApolloServer({
-						schema,
-						..._.defaultsDeep({}, mixinOptions.serverOptions, {
-							context: ({ req, connection }) => ({
-								...(req
-									? {
-											ctx: req.$ctx,
-											service: req.$service,
-											params: req.$params,
-									  }
-									: {
-											ctx: connection.context.$ctx,
-											service: connection.context.$service,
-											params: connection.context.$params,
-									  }),
-								dataLoaders: new Map(), // create an empty map to load DataLoader instances into
-							}),
-							subscriptions: {
-								onConnect: (connectionParams, socket) =>
-									this.actions.ws({ connectionParams, socket }),
-							},
-						}),
-					});
-
-					this.graphqlHandler = this.apolloServer.createHandler(
-						mixinOptions.serverOptions
-					);
-
-					if (mixinOptions.serverOptions.subscriptions !== false) {
-						// Avoid installing the subscription handlers if they have been disabled
-						this.apolloServer.installSubscriptionHandlers(this.server);
+				return this.prepareGraphQLSchemaMutex.runExclusive(async () => {
+					if (!this.shouldUpdateGraphqlSchema) {
+						return;
+					}
+					if (this.apolloServer) {
+						await this.apolloServer.stop();
 					}
 
-					this.graphqlSchema = schema;
+					// Create new server & regenerate GraphQL schema
+					this.logger.info(
+						"♻ Recreate Apollo GraphQL server and regenerate GraphQL schema..."
+					);
 
-					this.buildLoaderOptionMap(services); // rebuild the options for DataLoaders
+					try {
+						this.pubsub = this.createPubSub();
+						const services = this.broker.registry.getServiceList({ withActions: true });
+						const schema = this.generateGraphQLSchema(services);
 
-					this.shouldUpdateGraphqlSchema = false;
+						this.logger.debug(
+							"Generated GraphQL schema:\n\n" + GraphQL.printSchema(schema)
+						);
 
-					this.broker.broadcast("graphql.schema.updated", {
-						schema: GraphQL.printSchema(schema),
-					});
-				} catch (err) {
-					this.logger.error(err);
-					throw err;
-				}
+						this.apolloServer = new ApolloServer({
+							schema,
+							..._.defaultsDeep({}, mixinOptions.serverOptions, {
+								context: ({ req, connection }) => ({
+									...(req
+										? {
+												ctx: req.$ctx,
+												service: req.$service,
+												params: req.$params,
+										  }
+										: {
+												ctx: connection.context.$ctx,
+												service: connection.context.$service,
+												params: connection.context.$params,
+										  }),
+									dataLoaders: new Map(), // create an empty map to load DataLoader instances into
+								}),
+								subscriptions: {
+									onConnect: (connectionParams, socket) =>
+										this.actions.ws({ connectionParams, socket }),
+								},
+							}),
+						});
+
+						this.graphqlHandler = this.apolloServer.createHandler(
+							mixinOptions.serverOptions
+						);
+
+						if (mixinOptions.serverOptions.subscriptions !== false) {
+							// Avoid installing the subscription handlers if they have been disabled
+							this.apolloServer.installSubscriptionHandlers(this.server);
+						}
+
+						this.graphqlSchema = schema;
+
+						this.buildLoaderOptionMap(services); // rebuild the options for DataLoaders
+
+						this.shouldUpdateGraphqlSchema = false;
+
+						this.broker.broadcast("graphql.schema.updated", {
+							schema: GraphQL.printSchema(schema),
+						});
+					} catch (err) {
+						this.logger.error(err);
+						throw err;
+					}
+				});
 			},
 
 			/**
@@ -755,6 +761,7 @@ module.exports = function (mixinOptions) {
 			this.shouldUpdateGraphqlSchema = true;
 			this.dataLoaderOptions = new Map();
 			this.dataLoaderBatchParams = new Map();
+			this.prepareGraphQLSchemaMutex = new Mutex();
 
 			// Bind service to onConnect method
 			if (
